@@ -3,18 +3,53 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import type { SSEEvent, RateLimitLogEntry } from "@/lib/rate-limit/types";
 
-const USERS = ["alice", "bob", "charlie", "anonymous"] as const;
-type User = (typeof USERS)[number];
+const USERS = [
+  { id: "alice", label: "Alice", color: "#4f46e5", bg: "#eef2ff" },
+  { id: "bob", label: "Bob", color: "#059669", bg: "#ecfdf5" },
+  { id: "charlie", label: "Charlie", color: "#ea580c", bg: "#fff7ed" },
+  { id: "anonymous", label: "Guest", color: "#475569", bg: "#f1f5f9" },
+] as const;
+type UserId = (typeof USERS)[number]["id"];
 
-const ENDPOINTS = ["demo", "login", "search", "upload"] as const;
-type Endpoint = (typeof ENDPOINTS)[number];
-
-const ENDPOINT_CONFIG: Record<Endpoint, { capacity: number; refillRate: number; method: string }> = {
-  demo: { capacity: 10, refillRate: 2, method: "GET" },
-  login: { capacity: 5, refillRate: 1 / 60, method: "POST" },
-  search: { capacity: 20, refillRate: 5, method: "GET" },
-  upload: { capacity: 2, refillRate: 1 / 3600, method: "POST" },
-};
+const SCENARIOS = [
+  {
+    id: "demo",
+    label: "Demo API",
+    method: "GET" as const,
+    capacity: 10,
+    refillRate: 2,
+    ruleText: "10 max · +2/sec",
+    refillPlain: "2 tokens / sec",
+  },
+  {
+    id: "login",
+    label: "Login Page",
+    method: "POST" as const,
+    capacity: 5,
+    refillRate: 1 / 60,
+    ruleText: "5 max · +1/min",
+    refillPlain: "1 token / min",
+  },
+  {
+    id: "search",
+    label: "Search Bar",
+    method: "GET" as const,
+    capacity: 20,
+    refillRate: 5,
+    ruleText: "20 max · +5/sec",
+    refillPlain: "5 tokens / sec",
+  },
+  {
+    id: "upload",
+    label: "File Upload",
+    method: "POST" as const,
+    capacity: 2,
+    refillRate: 1 / 3600,
+    ruleText: "2 max · +1/hr",
+    refillPlain: "1 token / hr",
+  },
+] as const;
+type EndpointId = (typeof SCENARIOS)[number]["id"];
 
 interface BucketStatus {
   tokens: number;
@@ -36,32 +71,77 @@ interface RequestRecord {
   retryAfterMs?: number;
 }
 
-const USER_COLORS: Record<User, string> = {
-  alice: "#a78bfa",
-  bob: "#34d399",
-  charlie: "#f97316",
-  anonymous: "#94a3b8",
-};
+interface FlyingPacket {
+  id: string;
+  allowed: boolean;
+}
 
-const ENDPOINT_COLORS: Record<Endpoint, string> = {
-  demo: "#60a5fa",
-  login: "#f43f5e",
-  search: "#34d399",
-  upload: "#f97316",
-};
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
 
 export default function Dashboard() {
-  const [user, setUser] = useState<User>("alice");
-  const [endpoint, setEndpoint] = useState<Endpoint>("demo");
+  const [user, setUser] = useState<UserId>("alice");
+  const [endpoint, setEndpoint] = useState<EndpointId>("demo");
   const [status, setStatus] = useState<BucketStatus | null>(null);
+  const [syncedAt, setSyncedAt] = useState<number>(() => Date.now());
+  const [displayTokens, setDisplayTokens] = useState<number>(10);
   const [log, setLog] = useState<RequestRecord[]>([]);
+  const [packets, setPackets] = useState<FlyingPacket[]>([]);
   const [connected, setConnected] = useState(false);
   const [isSpamming, setIsSpamming] = useState(false);
-  const [stats, setStats] = useState({ allowed: 0, rejected: 0, totalLatency: 0, count: 0 });
-  const [animatingTokens, setAnimatingTokens] = useState(false);
-  const [lastDecision, setLastDecision] = useState<"allowed" | "rejected" | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [stats, setStats] = useState({ allowed: 0, rejected: 0, count: 0 });
+  const [lastRecord, setLastRecord] = useState<RequestRecord | null>(null);
+  const [gateFlash, setGateFlash] = useState<"allowed" | "rejected" | null>(null);
 
-  const animTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Interactive beginner discovery checklist
+  const [missions, setMissions] = useState({
+    sentFirst: false,
+    hitLimit: false,
+    switchedUser: false,
+  });
+
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scenario = SCENARIOS.find((s) => s.id === endpoint) ?? SCENARIOS[0];
+  const currentUser = USERS.find((u) => u.id === user) ?? USERS[0];
+
+  const capacity = status?.capacity ?? scenario.capacity;
+  const refillRate = status?.refillRate ?? scenario.refillRate;
+
+  // ── 60fps smooth token interpolation between server polls ──────────────────
+  useEffect(() => {
+    let rafId = 0;
+    const baseTokens = status?.tokens ?? scenario.capacity;
+
+    const tick = () => {
+      const elapsedSec = Math.max(0, (Date.now() - syncedAt) / 1000);
+      const interpolated = Math.min(capacity, baseTokens + elapsedSec * refillRate);
+      setDisplayTokens(interpolated);
+      if (interpolated < capacity && refillRate > 0) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [status, syncedAt, capacity, refillRate, scenario.capacity]);
+
+  // ── Spawn a flying packet animation along the SVG pipeline ─────────────────
+  const spawnPacket = useCallback((allowed: boolean) => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setPackets((prev) => [...prev.slice(-14), { id, allowed }]);
+    setTimeout(() => {
+      setPackets((prev) => prev.filter((p) => p.id !== id));
+    }, 760);
+  }, []);
 
   // ── SSE Connection ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -73,41 +153,55 @@ export default function Dashboard() {
       if (event.type === "request-log") {
         const entry = event.payload as RateLimitLogEntry;
         if (entry.endpoint !== endpoint || String(entry.userId) !== user) return;
+        const allowed = entry.decision === "allowed";
         const rec: RequestRecord = {
           id: `${entry.timestamp}-${Math.random()}`,
           timestamp: entry.timestamp,
           userId: String(entry.userId),
           endpoint: entry.endpoint,
-          allowed: entry.decision === "allowed",
+          allowed,
           tokensRemaining: entry.tokensRemaining,
           latencyMs: entry.latencyMs,
           ...(entry.retryAfterMs !== undefined ? { retryAfterMs: entry.retryAfterMs } : {}),
         };
-        setLog(prev => [rec, ...prev].slice(0, 50));
-        setStats(prev => ({
-          allowed: prev.allowed + (entry.decision === "allowed" ? 1 : 0),
-          rejected: prev.rejected + (entry.decision === "rejected" ? 1 : 0),
-          totalLatency: prev.totalLatency + entry.latencyMs,
+
+        setLog((prev) => [rec, ...prev].slice(0, 60));
+        setLastRecord(rec);
+        setStats((prev) => ({
+          allowed: prev.allowed + (allowed ? 1 : 0),
+          rejected: prev.rejected + (allowed ? 0 : 1),
           count: prev.count + 1,
         }));
-        setLastDecision(entry.decision);
-        setAnimatingTokens(true);
-        if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
-        animTimeoutRef.current = setTimeout(() => setAnimatingTokens(false), 600);
+        setMissions((prev) => ({
+          ...prev,
+          sentFirst: true,
+          hitLimit: prev.hitLimit || !allowed,
+        }));
+
+        spawnPacket(allowed);
+        setGateFlash(allowed ? "allowed" : "rejected");
+        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = setTimeout(() => setGateFlash(null), 420);
       }
     };
     return () => {
       es.close();
-      if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     };
-  }, [user, endpoint]);
+  }, [user, endpoint, spawnPacket]);
 
-  // ── Bucket polling (every 500ms) ──────────────────────────────────────────
+  // ── Bucket polling (server truth sync every 500ms) ─────────────────────────
   const pollStatus = useCallback(async () => {
     try {
       const res = await fetch(`/api/rate-limit-status?user=${user}&endpoint=${endpoint}`);
-      if (res.ok) setStatus(await res.json() as BucketStatus);
-    } catch { /* ignore */ }
+      if (res.ok) {
+        const data = (await res.json()) as BucketStatus;
+        setStatus(data);
+        setSyncedAt(Date.now());
+      }
+    } catch {
+      /* ignore */
+    }
   }, [user, endpoint]);
 
   useEffect(() => {
@@ -115,11 +209,19 @@ export default function Dashboard() {
     const fetchStatus = async () => {
       try {
         const res = await fetch(`/api/rate-limit-status?user=${user}&endpoint=${endpoint}`);
-        if (active && res.ok) setStatus(await res.json() as BucketStatus);
-      } catch { /* ignore */ }
+        if (active && res.ok) {
+          const data = (await res.json()) as BucketStatus;
+          setStatus(data);
+          setSyncedAt(Date.now());
+        }
+      } catch {
+        /* ignore */
+      }
     };
     void fetchStatus();
-    const id = setInterval(() => { void fetchStatus(); }, 500);
+    const id = setInterval(() => {
+      void fetchStatus();
+    }, 500);
     return () => {
       active = false;
       clearInterval(id);
@@ -127,15 +229,22 @@ export default function Dashboard() {
   }, [user, endpoint]);
 
   // ── Request sender ─────────────────────────────────────────────────────────
-  const sendRequests = useCallback(async (count: number) => {
-    const method = ENDPOINT_CONFIG[endpoint]?.method ?? "GET";
-    const url = `/api/${endpoint}?user=${user}`;
-    const reqs = Array.from({ length: count }, () =>
-      fetch(url, { method }).catch(() => null)
-    );
-    await Promise.all(reqs);
-    await pollStatus();
-  }, [user, endpoint, pollStatus]);
+  const sendRequests = useCallback(
+    async (count: number, actionId?: string) => {
+      if (actionId) setBusyAction(actionId);
+      try {
+        const url = `/api/${endpoint}?user=${user}`;
+        const reqs = Array.from({ length: count }, () =>
+          fetch(url, { method: scenario.method }).catch(() => null),
+        );
+        await Promise.all(reqs);
+        await pollStatus();
+      } finally {
+        if (actionId) setBusyAction(null);
+      }
+    },
+    [user, endpoint, scenario.method, pollStatus],
+  );
 
   useEffect(() => {
     if (!isSpamming) return;
@@ -144,7 +253,7 @@ export default function Dashboard() {
     const fire = () => {
       if (!active) return;
       void sendRequests(1);
-      timerId = setTimeout(fire, 200);
+      timerId = setTimeout(fire, 220);
     };
     fire();
     return () => {
@@ -153,409 +262,687 @@ export default function Dashboard() {
     };
   }, [isSpamming, sendRequests]);
 
-  const startSpam = useCallback(() => setIsSpamming(true), []);
-  const stopSpam = useCallback(() => setIsSpamming(false), []);
-
   const resetContextState = useCallback(() => {
     setStatus(null);
+    setSyncedAt(Date.now());
     setLog([]);
-    setStats({ allowed: 0, rejected: 0, totalLatency: 0, count: 0 });
-    setLastDecision(null);
+    setPackets([]);
+    setStats({ allowed: 0, rejected: 0, count: 0 });
+    setLastRecord(null);
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    setLog([]);
+    setStats({ allowed: 0, rejected: 0, count: 0 });
+    setLastRecord(null);
   }, []);
 
   const resetBucket = useCallback(async () => {
-    await fetch(`/api/rate-limit-status?user=${user}&endpoint=${endpoint}`, { method: "DELETE" });
-    setLog([]);
-    setStats({ allowed: 0, rejected: 0, totalLatency: 0, count: 0 });
-    setLastDecision(null);
-    await pollStatus();
+    setBusyAction("reset");
+    try {
+      await fetch(`/api/rate-limit-status?user=${user}&endpoint=${endpoint}`, {
+        method: "DELETE",
+      });
+      setLog([]);
+      setStats({ allowed: 0, rejected: 0, count: 0 });
+      setLastRecord(null);
+      await pollStatus();
+    } finally {
+      setBusyAction(null);
+    }
   }, [user, endpoint, pollStatus]);
 
-  const sendRandom = useCallback(async () => {
-    const burst = Math.floor(Math.random() * 8) + 3;
-    await sendRequests(burst);
-  }, [sendRequests]);
+  const wholeTokens = Math.floor(displayTokens);
+  const partialFraction = Math.max(0, Math.min(1, displayTokens - wholeTokens));
+  const isFull = displayTokens >= capacity - 0.01;
+  const isEmpty = displayTokens < 1;
 
-  const defaultConfig = ENDPOINT_CONFIG[endpoint];
-  const tokens = status?.tokens ?? defaultConfig.capacity;
-  const cap = status?.capacity ?? defaultConfig.capacity;
-  const currentRefillRate = status?.refillRate ?? defaultConfig.refillRate;
-  const fillPct = Math.max(0, Math.min(100, (tokens / cap) * 100));
-  const avgLatency = stats.count > 0 ? (stats.totalLatency / stats.count).toFixed(1) : "—";
-
-  const retryAfterSec =
-    status && tokens < 1
-      ? status.refillRate > 0
-        ? (1 - tokens) / status.refillRate
-        : Infinity
-      : 0;
+  const secondsUntilNextToken =
+    !isFull && refillRate > 0 ? (1 - partialFraction) / refillRate : 0;
+  const secondsUntilFull =
+    !isFull && refillRate > 0 ? (capacity - displayTokens) / refillRate : 0;
+  const acceptPct = stats.count > 0 ? (stats.allowed / stats.count) * 100 : 0;
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 font-sans">
-      {/* Header */}
-      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-sm sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-violet-600 flex items-center justify-center text-sm font-bold">TB</div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight">Token Bucket</h1>
-              <p className="text-xs text-gray-500">Rate Limiter Visualizer</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${connected ? "bg-emerald-400" : "bg-red-400"}`} />
-            <span className="text-xs text-gray-400">{connected ? "SSE Connected" : "Disconnected"}</span>
-          </div>
-        </div>
-      </header>
-
-      <div className="max-w-7xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-        {/* ── Left Column ───────────────────────────────────────── */}
-        <div className="lg:col-span-1 flex flex-col gap-6">
-
-          {/* Bucket Visualizer */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Bucket State</h2>
-            <BucketSVG fillPct={fillPct} tokens={tokens} capacity={cap} animating={animatingTokens} decision={lastDecision} />
-            <div className="grid grid-cols-2 gap-3 mt-5">
-              <Stat label="Tokens" value={tokens.toFixed(2)} color="text-violet-300" />
-              <Stat label="Capacity" value={String(cap)} color="text-blue-300" />
-              <Stat label="Refill/sec" value={currentRefillRate.toFixed(4)} color="text-emerald-300" />
-              <Stat label="Fill %" value={`${fillPct.toFixed(1)}%`} color="text-amber-300" />
-            </div>
-          </div>
-
-          {/* Timing */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Timing</h2>
-            <div className="space-y-3">
-              <TimingRow label="Retry After" value={status ? (Number.isFinite(retryAfterSec) ? `${retryAfterSec.toFixed(1)}s` : "∞") : "—"} />
-              <TimingRow label="Time to Full" value={status ? `${(status.timeToFullMs / 1000).toFixed(1)}s` : "—"} />
-              <TimingRow label="Last Refill" value={status ? new Date(status.lastRefillAt).toLocaleTimeString() : "—"} />
-              <TimingRow label="Full At" value={status ? new Date(status.fullAt).toLocaleTimeString() : "—"} />
-            </div>
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#f6f6f3] text-slate-900">
+      {/* ── Scenario & User Bar ─────────────────────────────────────────── */}
+      <div className="h-12 shrink-0 border-b border-slate-200/90 bg-white px-5 flex items-center justify-between gap-4">
+        {/* Scenario Picker */}
+        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+          <span className="text-xs font-semibold text-slate-400 shrink-0">Scenario</span>
+          <div className="flex items-center gap-1.5">
+            {SCENARIOS.map((s) => {
+              const active = s.id === endpoint;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    if (s.id !== endpoint) {
+                      setEndpoint(s.id);
+                      resetContextState();
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap border ${
+                    active
+                      ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200/80 hover:bg-slate-100"
+                  }`}
+                >
+                  <span>{s.label}</span>
+                  <span
+                    className={`text-[11px] font-normal ${
+                      active ? "text-slate-300" : "text-slate-400"
+                    }`}
+                  >
+                    {s.ruleText}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* ── Middle Column ─────────────────────────────────────── */}
-        <div className="lg:col-span-1 flex flex-col gap-6">
-
-          {/* User & Endpoint */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Context</h2>
-            <div className="mb-4">
-              <p className="text-xs text-gray-500 mb-2">User</p>
-              <div className="flex gap-2 flex-wrap">
-                {USERS.map(u => (
-                  <button key={u} onClick={() => { setUser(u); resetContextState(); }}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${user === u
-                        ? "border-transparent text-gray-950"
-                        : "border-gray-700 text-gray-400 hover:border-gray-500"
-                      }`}
-                    style={user === u ? { backgroundColor: USER_COLORS[u] } : {}}>
-                    {u}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <p className="text-xs text-gray-500 mb-2">Endpoint</p>
-              <div className="flex gap-2 flex-wrap">
-                {ENDPOINTS.map(ep => (
-                  <button key={ep} onClick={() => { setEndpoint(ep); resetContextState(); }}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${endpoint === ep
-                        ? "border-transparent text-gray-950"
-                        : "border-gray-700 text-gray-400 hover:border-gray-500"
-                      }`}
-                    style={endpoint === ep ? { backgroundColor: ENDPOINT_COLORS[ep] } : {}}>
-                    {ep}
-                  </button>
-                ))}
-              </div>
-              {endpoint && (
-                <p className="text-xs text-gray-600 mt-2">
-                  Capacity: {ENDPOINT_CONFIG[endpoint]?.capacity} · Refill: {
-                    endpoint === "login" ? "1/min" :
-                      endpoint === "upload" ? "1/hr" :
-                        `${ENDPOINT_CONFIG[endpoint]?.refillRate}/sec`
-                  }
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Controls */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Controls</h2>
-            <div className="grid grid-cols-2 gap-2 mb-4">
-              <ActionBtn label="Send 1" onClick={() => sendRequests(1)} color="violet" />
-              <ActionBtn label="Send 5" onClick={() => sendRequests(5)} color="blue" />
-              <ActionBtn label="Send 20" onClick={() => sendRequests(20)} color="blue" />
-              <ActionBtn label="Random Burst" onClick={sendRandom} color="amber" />
-              {!isSpamming
-                ? <ActionBtn label="Auto Spam" onClick={startSpam} color="orange" />
-                : <ActionBtn label="Stop Spam" onClick={stopSpam} color="red" />
-              }
-              <ActionBtn label="Reset Bucket" onClick={resetBucket} color="gray" />
-            </div>
-          </div>
-
-          {/* Stats */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Session Stats</h2>
-            <div className="grid grid-cols-2 gap-3">
-              <Stat label="Allowed" value={String(stats.allowed)} color="text-emerald-400" />
-              <Stat label="Rejected" value={String(stats.rejected)} color="text-red-400" />
-              <Stat label="Avg Latency" value={`${avgLatency}ms`} color="text-blue-300" />
-              <Stat label="Total" value={String(stats.count)} color="text-gray-300" />
-            </div>
-            {stats.count > 0 && (
-              <div className="mt-4">
-                <div className="flex justify-between text-xs text-gray-500 mb-1">
-                  <span>Accept rate</span>
-                  <span>{((stats.allowed / stats.count) * 100).toFixed(0)}%</span>
-                </div>
-                <div className="h-2 bg-gray-800 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                    style={{ width: `${(stats.allowed / stats.count) * 100}%` }}
+        {/* User Picker */}
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-xs font-semibold text-slate-400 hidden lg:inline">User</span>
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+            {USERS.map((u) => {
+              const active = u.id === user;
+              return (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => {
+                    if (u.id !== user) {
+                      setUser(u.id);
+                      setMissions((prev) => ({ ...prev, switchedUser: true }));
+                      resetContextState();
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: u.color }}
                   />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* ── Right Column ──────────────────────────────────────── */}
-        <div className="lg:col-span-1 flex flex-col gap-6">
-
-          {/* Mini graph */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Request Graph</h2>
-            <RequestGraph log={log} capacity={cap} />
-          </div>
-
-          {/* Timeline */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6 flex-1">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Live Request Log</h2>
-            <div className="space-y-2 max-h-96 overflow-y-auto pr-1" style={{ scrollbarWidth: "thin" }}>
-              {log.length === 0 && (
-                <p className="text-sm text-gray-600 text-center py-8">No requests yet. Hit a button above.</p>
-              )}
-              {log.map(rec => (
-                <LogEntry key={rec.id} record={rec} />
-              ))}
-            </div>
+                  {u.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* Explanation footer */}
-      <footer className="border-t border-gray-800 mt-8">
-        <div className="max-w-7xl mx-auto px-6 py-6">
-          <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">How Token Bucket Works</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm text-gray-500">
-            <div>
-              <p className="text-gray-300 font-medium mb-1">Burst Tolerance</p>
-              <p>The bucket can accumulate up to <code className="text-violet-400">capacity</code> tokens. A full bucket allows a burst of that many requests instantly.</p>
+      {/* ── Main Single-Screen Workspace ────────────────────────────────── */}
+      <main className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden">
+        {/* ── Left 8 Cols: Unified Interactive Visual Pipeline ──────────── */}
+        <section className="col-span-8 min-h-0 flex flex-col p-4 gap-3 overflow-hidden">
+          {/* Interactive Pipeline Canvas */}
+          <div className="flex-1 min-h-0 rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-16px_rgba(15,23,42,0.12)] flex flex-col overflow-hidden relative">
+            {/* Subtle top bar inside canvas */}
+            <div className="h-10 shrink-0 px-4 border-b border-slate-100 flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-slate-800">Live Simulation</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-slate-500">
+                  Watch requests travel from{" "}
+                  <strong style={{ color: currentUser.color }}>{currentUser.label}</strong> through
+                  the bucket
+                </span>
+              </div>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full tabular-nums ${
+                  isFull
+                    ? "bg-emerald-50 text-emerald-700"
+                    : isEmpty
+                      ? "bg-rose-50 text-rose-700"
+                      : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                {isFull
+                  ? `Full (${capacity}/${capacity})`
+                  : isEmpty
+                    ? `Empty · next in ${formatDuration(secondsUntilNextToken)}`
+                    : `Refilling · full in ${formatDuration(secondsUntilFull)}`}
+              </span>
             </div>
-            <div>
-              <p className="text-gray-300 font-medium mb-1">Lazy Refill</p>
-              <p>Tokens are not added by a background timer. They are calculated on-demand when a request arrives, based on elapsed time × refill rate.</p>
+
+            {/* Unified Animated Stage */}
+            <div className="flex-1 min-h-0 relative lab-grid flex items-center justify-between px-6 py-4 overflow-hidden">
+              {/* SVG Pipe Layer behind nodes */}
+              <PipelineTracks packets={packets} gateFlash={gateFlash} />
+
+              {/* LEFT NODE: User / Client */}
+              <div className="relative z-10 w-[132px] shrink-0 flex flex-col items-center">
+                <div
+                  className="w-16 h-16 rounded-2xl border-2 flex items-center justify-center shadow-sm transition-transform duration-150"
+                  style={{
+                    backgroundColor: currentUser.bg,
+                    borderColor: currentUser.color,
+                    transform: gateFlash ? "scale(1.05)" : "scale(1)",
+                  }}
+                >
+                  <span className="text-xl font-bold" style={{ color: currentUser.color }}>
+                    {currentUser.label[0]}
+                  </span>
+                </div>
+                <p className="text-sm font-bold text-slate-900 mt-2">{currentUser.label}</p>
+                <p className="text-[11px] text-slate-500 text-center leading-tight mt-0.5">
+                  Sends requests
+                </p>
+              </div>
+
+              {/* CENTER HERO: Refill Tap + Visual Token Coins Bucket */}
+              <div className="relative z-10 flex flex-col items-center">
+                {/* Animated Refill Faucet */}
+                <div className="flex flex-col items-center mb-1">
+                  <div className="px-3 py-1 rounded-full bg-white border border-slate-200 shadow-2xs text-[11px] font-semibold text-slate-700 flex items-center gap-2">
+                    <span className="relative flex h-2 w-2">
+                      <span
+                        className={`inline-flex rounded-full h-2 w-2 ${
+                          isFull ? "bg-emerald-400" : "bg-amber-400"
+                        }`}
+                      />
+                    </span>
+                    <span>Tap: +{scenario.refillPlain}</span>
+                  </div>
+                  <div className="h-6 w-6 flex items-start justify-center relative overflow-hidden">
+                    <div className="w-1 h-2 bg-slate-300 rounded-b-xs" />
+                    {!isFull && refillRate > 0 && (
+                      <span
+                        className="absolute top-1 w-2.5 h-2.5 rounded-full bg-amber-400 border border-amber-500 shadow-2xs"
+                        style={{ animation: "dripDrop 1s ease-in infinite" }}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Bucket Container with 3D-feel Token Coins */}
+                <TokenCoinsBucket
+                  capacity={capacity}
+                  wholeTokens={wholeTokens}
+                  partialFraction={partialFraction}
+                  isEmpty={isEmpty}
+                />
+
+                {/* Smooth Live Readout */}
+                <div className="mt-2.5 text-center">
+                  <p className="text-base font-bold text-slate-900 tabular-nums leading-none">
+                    {wholeTokens}{" "}
+                    <span className="text-xs font-medium text-slate-400">
+                      / {capacity} tokens
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    {isFull
+                      ? `Ready for a burst of ${capacity}`
+                      : `Next token in ${formatDuration(secondsUntilNextToken)}`}
+                  </p>
+                </div>
+              </div>
+
+              {/* RIGHT NODES: Y-Fork Outcomes (Allowed vs Blocked) */}
+              <div className="relative z-10 w-[148px] shrink-0 flex flex-col justify-between h-[220px]">
+                {/* Top Outcome: Allowed -> API Server */}
+                <div
+                  className={`rounded-2xl border-2 px-3.5 py-3 bg-white shadow-xs transition-all ${
+                    gateFlash === "allowed"
+                      ? "border-emerald-500 bg-emerald-50/70 shadow-md"
+                      : "border-emerald-200"
+                  }`}
+                  style={
+                    gateFlash === "allowed"
+                      ? { animation: "gatePop 320ms ease-out" }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M5 13l4 4L19 7"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                    <span className="text-lg font-bold text-emerald-700 tabular-nums">
+                      {stats.allowed}
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-900 mt-1.5">Allowed</p>
+                  <p className="text-[11px] text-slate-500">Reaches API server</p>
+                </div>
+
+                {/* Bottom Outcome: Blocked -> Rejected */}
+                <div
+                  className={`rounded-2xl border-2 px-3.5 py-3 bg-white shadow-xs transition-all ${
+                    gateFlash === "rejected"
+                      ? "border-rose-500 bg-rose-50/70 shadow-md"
+                      : "border-rose-200"
+                  }`}
+                  style={
+                    gateFlash === "rejected"
+                      ? { animation: "gatePop 320ms ease-out" }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="w-6 h-6 rounded-lg bg-rose-500 text-white flex items-center justify-center">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M6 6l12 12M18 6L6 18"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </span>
+                    <span className="text-lg font-bold text-rose-700 tabular-nums">
+                      {stats.rejected}
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-900 mt-1.5">Blocked</p>
+                  <p className="text-[11px] text-slate-500">No tokens left</p>
+                </div>
+              </div>
             </div>
-            <div>
-              <p className="text-gray-300 font-medium mb-1">vs Fixed Window</p>
-              <p>Fixed Window allows 200 requests in 2 seconds at window boundaries. Token Bucket prevents this by consuming tokens continuously.</p>
+
+            {/* Tactile Action Playbar docked at bottom of canvas */}
+            <div className="shrink-0 border-t border-slate-200/80 bg-slate-50/90 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction === "s1"}
+                  onClick={() => void sendRequests(1, "s1")}
+                  className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Send 1 Request
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === "s5"}
+                  onClick={() => void sendRequests(5, "s5")}
+                  className="h-9 px-3.5 rounded-xl bg-white hover:bg-slate-100 active:scale-[0.98] text-slate-800 border border-slate-200 text-xs font-semibold shadow-2xs transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Burst 5
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === "s20"}
+                  onClick={() => void sendRequests(20, "s20")}
+                  className="h-9 px-3.5 rounded-xl bg-white hover:bg-slate-100 active:scale-[0.98] text-slate-800 border border-slate-200 text-xs font-semibold shadow-2xs transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Burst 20
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSpamming((v) => !v)}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                    isSpamming
+                      ? "bg-rose-600 border-rose-600 text-white hover:bg-rose-700 shadow-xs"
+                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100 shadow-2xs"
+                  }`}
+                >
+                  {isSpamming ? "Stop Auto-Send" : "Auto-Send (5/s)"}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={busyAction === "reset"}
+                onClick={() => void resetBucket()}
+                className="h-9 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+              >
+                Refill to Full
+              </button>
             </div>
           </div>
-        </div>
-      </footer>
+
+          {/* Interactive Beginner Discovery Missions */}
+          <div className="shrink-0 grid grid-cols-3 gap-3">
+            <MissionPill
+              step="1"
+              done={missions.sentFirst}
+              title="Spend a token"
+              hint="Click Send 1 Request to watch a gold token get used."
+            />
+            <MissionPill
+              step="2"
+              done={missions.hitLimit}
+              title="Overflow the bucket"
+              hint="Click Burst 20 to empty the bucket and trigger Blocked."
+            />
+            <MissionPill
+              step="3"
+              done={missions.switchedUser}
+              title="Try another user"
+              hint="Switch to Bob — his bucket is completely separate."
+            />
+          </div>
+        </section>
+
+        {/* ── Right 4 Cols: Plain-English Explainer + Live Feed ─────────── */}
+        <aside className="col-span-4 min-h-0 flex flex-col border-l border-slate-200/90 bg-white overflow-hidden">
+          {/* Dynamic Plain-English "Why?" Card */}
+          <div className="shrink-0 p-4 border-b border-slate-200/90">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                What Happened?
+              </h2>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    connected ? "bg-emerald-500" : "bg-rose-400"
+                  }`}
+                />
+                {connected ? "Live" : "Offline"}
+              </span>
+            </div>
+
+            <div
+              className={`rounded-xl border p-3.5 transition-colors ${
+                lastRecord === null
+                  ? "bg-slate-50 border-slate-200/80"
+                  : lastRecord.allowed
+                    ? "bg-emerald-50/70 border-emerald-200"
+                    : "bg-rose-50/70 border-rose-200"
+              }`}
+            >
+              {lastRecord === null ? (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  A <strong className="text-slate-900">Token Bucket</strong> limits how fast a user
+                  can call your API. Click <strong className="text-indigo-700">Send 1 Request</strong>{" "}
+                  to see it in action!
+                </p>
+              ) : lastRecord.allowed ? (
+                <p className="text-xs text-emerald-950 leading-relaxed">
+                  <strong className="text-emerald-700">Allowed!</strong> {currentUser.label} had
+                  tokens available, so <strong>1 token</strong> was spent and the request reached
+                  the server. ({Math.floor(lastRecord.tokensRemaining)} left)
+                </p>
+              ) : (
+                <p className="text-xs text-rose-950 leading-relaxed">
+                  <strong className="text-rose-700">Blocked!</strong> {currentUser.label}&apos;s
+                  bucket had <strong>0 tokens</strong>. The server protects itself by rejecting
+                  extra requests for{" "}
+                  <strong>
+                    {lastRecord.retryAfterMs !== undefined
+                      ? formatDuration(lastRecord.retryAfterMs / 1000)
+                      : "a moment"}
+                  </strong>
+                  .
+                </p>
+              )}
+            </div>
+
+            {/* Clean Proportion Bar */}
+            <div className="mt-3">
+              <div className="flex justify-between text-[11px] font-semibold mb-1">
+                <span className="text-emerald-700">{stats.allowed} Allowed</span>
+                <span className="text-rose-700">{stats.rejected} Blocked</span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-200"
+                  style={{ width: `${stats.count > 0 ? acceptPct : 0}%` }}
+                />
+                <div
+                  className="h-full bg-rose-500 transition-all duration-200"
+                  style={{ width: `${stats.count > 0 ? 100 - acceptPct : 0}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Scrollable Request Feed */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="h-9 shrink-0 px-4 border-b border-slate-100 flex items-center justify-between">
+              <h2 className="text-xs font-bold text-slate-700">
+                Recent Requests{" "}
+                <span className="font-normal text-slate-400 tabular-nums">({log.length})</span>
+              </h2>
+              {log.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearHistory}
+                  className="text-xs font-medium text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
+              {log.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                  <p className="text-xs font-semibold text-slate-600">No requests yet</p>
+                  <p className="text-xs text-slate-400 mt-1 max-w-[26ch]">
+                    Every request you send will show up here in real time.
+                  </p>
+                </div>
+              ) : (
+                log.map((rec) => <ActivityRow key={rec.id} record={rec} />)
+              )}
+            </div>
+          </div>
+        </aside>
+      </main>
     </div>
   );
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
-function Stat({ label, value, color }: { label: string; value: string; color: string }) {
+function PipelineTracks({
+  packets,
+  gateFlash,
+}: {
+  packets: FlyingPacket[];
+  gateFlash: "allowed" | "rejected" | null;
+}) {
+  // Coordinates in a 800x320 normalized overlay SVG spanning the stage
+  const incomingPath = "M 135 165 L 285 165";
+  const allowPath = "M 515 150 C 575 150, 585 92, 650 92";
+  const blockPath = "M 515 180 C 575 180, 585 232, 650 232";
+
   return (
-    <div className="bg-gray-800/60 rounded-xl p-3">
-      <p className="text-xs text-gray-500 mb-1">{label}</p>
-      <p className={`text-lg font-bold font-mono ${color}`}>{value}</p>
-    </div>
+    <svg
+      viewBox="0 0 800 320"
+      preserveAspectRatio="none"
+      className="absolute inset-0 w-full h-full pointer-events-none"
+      aria-hidden="true"
+    >
+      {/* Static pipe rails */}
+      <path
+        d={incomingPath}
+        fill="none"
+        stroke="#cbd5e1"
+        strokeWidth="3"
+        strokeDasharray="6 6"
+        strokeLinecap="round"
+      />
+      <path
+        d={allowPath}
+        fill="none"
+        stroke={gateFlash === "allowed" ? "#10b981" : "#bbf7d0"}
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+      <path
+        d={blockPath}
+        fill="none"
+        stroke={gateFlash === "rejected" ? "#f43f5e" : "#fecdd3"}
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+
+      {/* Flying request dots */}
+      {packets.map((pkt) => (
+        <g key={pkt.id}>
+          <circle
+            r="6"
+            fill="#4f46e5"
+            style={{
+              offsetPath: `path("${incomingPath}")`,
+              animation: "packetIn 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards",
+            }}
+          />
+          <circle
+            r="6.5"
+            fill={pkt.allowed ? "#10b981" : "#f43f5e"}
+            style={{
+              offsetPath: `path("${pkt.allowed ? allowPath : blockPath}")`,
+              animation: "packetIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 260ms both",
+            }}
+          />
+        </g>
+      ))}
+    </svg>
   );
 }
 
-function TimingRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between items-center py-2 border-b border-gray-800 last:border-0">
-      <span className="text-sm text-gray-500">{label}</span>
-      <span className="text-sm font-mono text-gray-200">{value}</span>
-    </div>
-  );
-}
+function TokenCoinsBucket({
+  capacity,
+  wholeTokens,
+  partialFraction,
+  isEmpty,
+}: {
+  capacity: number;
+  wholeTokens: number;
+  partialFraction: number;
+  isEmpty: boolean;
+}) {
+  const colsClass =
+    capacity <= 2
+      ? "grid-cols-2 gap-4"
+      : capacity <= 10
+        ? "grid-cols-5 gap-2"
+        : "grid-cols-5 gap-1.5";
 
-const COLOR_MAP: Record<string, string> = {
-  violet: "bg-violet-600 hover:bg-violet-500 text-white",
-  blue: "bg-blue-700 hover:bg-blue-600 text-white",
-  amber: "bg-amber-600 hover:bg-amber-500 text-white",
-  orange: "bg-orange-600 hover:bg-orange-500 text-white",
-  red: "bg-red-700 hover:bg-red-600 text-white",
-  gray: "bg-gray-700 hover:bg-gray-600 text-gray-200",
-};
+  const coinSize =
+    capacity <= 2
+      ? "w-13 h-13 text-sm"
+      : capacity <= 10
+        ? "w-9 h-9 text-xs"
+        : "w-7 h-7 text-[10px]";
 
-function ActionBtn({ label, onClick, color }: { label: string; onClick: () => void; color: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition-all active:scale-95 ${COLOR_MAP[color] ?? COLOR_MAP["gray"]}`}>
-      {label}
-    </button>
-  );
-}
+  // Render from top row to bottom row so tokens visually stack from the bottom up
+  const slots = Array.from({ length: capacity }, (_, i) => i).reverse();
 
-function LogEntry({ record }: { record: RequestRecord }) {
   return (
-    <div className={`flex items-start gap-3 p-2.5 rounded-lg text-xs transition-all ${record.allowed ? "bg-emerald-900/20 border border-emerald-800/30" : "bg-red-900/20 border border-red-800/30"}`}>
-      <div className={`mt-0.5 w-2 h-2 rounded-full flex-shrink-0 ${record.allowed ? "bg-emerald-400" : "bg-red-400"}`} />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center justify-between gap-2">
-          <span className={`font-semibold ${record.allowed ? "text-emerald-400" : "text-red-400"}`}>
-            {record.allowed ? "ALLOWED" : "REJECTED"}
-          </span>
-          <span className="text-gray-600">{record.latencyMs.toFixed(1)}ms</span>
-        </div>
-        <div className="text-gray-500 mt-0.5 font-mono">
-          {record.tokensRemaining.toFixed(2)} tokens left
-          {record.retryAfterMs ? ` · retry in ${(record.retryAfterMs / 1000).toFixed(1)}s` : ""}
-        </div>
+    <div
+      className={`w-[236px] rounded-b-3xl rounded-t-md border-x-[3px] border-b-[3px] border-t-0 px-3.5 py-3.5 transition-colors shadow-inner ${
+        isEmpty
+          ? "border-rose-300 bg-rose-50/50"
+          : "border-slate-300 bg-slate-100/75"
+      }`}
+      role="img"
+      aria-label={`${wholeTokens} of ${capacity} tokens in bucket`}
+    >
+      <div className={`grid ${colsClass} place-items-center`}>
+        {slots.map((slotIndex) => {
+          const isFilled = slotIndex < wholeTokens;
+          const isCharging = slotIndex === wholeTokens && partialFraction > 0.01;
+
+          return (
+            <div
+              key={slotIndex}
+              className={`relative rounded-full overflow-hidden flex items-center justify-center font-bold transition-transform duration-150 ${coinSize} ${
+                isFilled
+                  ? "bg-gradient-to-b from-amber-300 to-amber-500 text-amber-950 border border-amber-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_1px_2px_rgba(180,83,9,0.25)] scale-100"
+                  : isCharging
+                    ? "bg-amber-50 text-amber-700 border border-amber-300"
+                    : "bg-white/75 text-slate-300 border border-dashed border-slate-300 scale-95"
+              }`}
+            >
+              {isCharging && (
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-amber-400 to-amber-300"
+                  style={{ height: `${Math.round(partialFraction * 100)}%` }}
+                />
+              )}
+              <span className="relative z-10">{isFilled ? "T" : ""}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
 }
 
-function BucketSVG({
-  fillPct, tokens, capacity, animating, decision
+function MissionPill({
+  step,
+  done,
+  title,
+  hint,
 }: {
-  fillPct: number;
-  tokens: number;
-  capacity: number;
-  animating: boolean;
-  decision: "allowed" | "rejected" | null;
+  step: string;
+  done: boolean;
+  title: string;
+  hint: string;
 }) {
-  const W = 200, H = 220;
-  const bx = 30, by = 20, bw = 140, bh = 160;
-  const waterH = (fillPct / 100) * bh;
-  const waterY = by + bh - waterH;
-
-  const fillColor = fillPct > 60 ? "#4ade80" : fillPct > 25 ? "#facc15" : "#f87171";
-  const glowColor = decision === "allowed" ? "#4ade80" : decision === "rejected" ? "#f87171" : "transparent";
-
   return (
-    <div className="flex justify-center">
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
-        <defs>
-          <clipPath id="bucketClip">
-            <rect x={bx} y={by} width={bw} height={bh} rx={8} />
-          </clipPath>
-          <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={fillColor} stopOpacity={0.9} />
-            <stop offset="100%" stopColor={fillColor} stopOpacity={0.6} />
-          </linearGradient>
-          <filter id="glow">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-          </filter>
-        </defs>
-
-        {/* Bucket outline */}
-        <rect x={bx} y={by} width={bw} height={bh} rx={8}
-          fill="none" stroke="#374151" strokeWidth={2} />
-
-        {/* Glow effect on decision */}
-        {animating && (
-          <rect x={bx - 2} y={by - 2} width={bw + 4} height={bh + 4} rx={10}
-            fill="none" stroke={glowColor} strokeWidth={3} opacity={0.7} filter="url(#glow)"
-            style={{ animation: "pulse 0.6s ease-out" }} />
-        )}
-
-        {/* Water fill */}
-        <rect
-          x={bx} y={waterY} width={bw} height={waterH}
-          fill="url(#waterGrad)"
-          clipPath="url(#bucketClip)"
-          rx={waterH >= bh ? 8 : 0}
-          style={{ transition: "y 0.4s ease-out, height 0.4s ease-out" }}
-        />
-
-        {/* Wave on top of water */}
-        {waterH > 4 && (
-          <path
-            d={`M${bx},${waterY} Q${bx + bw * 0.25},${waterY - 4} ${bx + bw * 0.5},${waterY} Q${bx + bw * 0.75},${waterY + 4} ${bx + bw},${waterY} L${bx + bw},${waterY + 10} L${bx},${waterY + 10} Z`}
-            fill={fillColor} opacity={0.4} clipPath="url(#bucketClip)"
-          />
-        )}
-
-        {/* Center text */}
-        <text x={bx + bw / 2} y={by + bh / 2 - 8} textAnchor="middle" fill="white" fontSize={26} fontWeight="bold" fontFamily="monospace">
-          {tokens.toFixed(1)}
-        </text>
-        <text x={bx + bw / 2} y={by + bh / 2 + 14} textAnchor="middle" fill="#9ca3af" fontSize={11} fontFamily="sans-serif">
-          of {capacity} tokens
-        </text>
-
-        {/* Refill drop indicator */}
-        <g transform={`translate(${bx + bw + 12}, ${by + 10})`}>
-          <line x1={0} y1={0} x2={0} y2={bh} stroke="#374151" strokeWidth={1} strokeDasharray="4 3" />
-          <rect x={-28} y={bh * (1 - fillPct / 100) - 6} width={24} height={12} rx={3}
-            fill="#1f2937" stroke="#4b5563" strokeWidth={1} />
-          <text x={-16} y={bh * (1 - fillPct / 100) + 4} textAnchor="middle"
-            fill={fillColor} fontSize={8} fontFamily="monospace">
-            {fillPct.toFixed(0)}%
-          </text>
-        </g>
-
-        {/* Bucket label */}
-        <text x={bx + bw / 2} y={by + bh + 20} textAnchor="middle" fill="#6b7280" fontSize={10}>
-          Token Bucket
-        </text>
-      </svg>
+    <div
+      className={`rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 transition-colors ${
+        done ? "bg-emerald-50/70 border-emerald-200" : "bg-white border-slate-200/90"
+      }`}
+    >
+      <span
+        className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${
+          done ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-500"
+        }`}
+      >
+        {done ? "✓" : step}
+      </span>
+      <div className="min-w-0">
+        <p className={`text-xs font-bold ${done ? "text-emerald-900" : "text-slate-800"}`}>
+          {title}
+        </p>
+        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{hint}</p>
+      </div>
     </div>
   );
 }
 
-function RequestGraph({ log, capacity }: { log: RequestRecord[]; capacity: number }) {
-  const W = 280, H = 80;
-  const recent = log.slice(0, 30).reverse();
-
-  if (recent.length === 0) {
-    return (
-      <svg width={W} height={H} className="w-full">
-        <text x={W / 2} y={H / 2} textAnchor="middle" fill="#4b5563" fontSize={12}>
-          No data yet
-        </text>
-      </svg>
-    );
-  }
-
-  const barW = Math.max(4, (W - 20) / recent.length - 2);
+function ActivityRow({ record }: { record: RequestRecord }) {
+  const timeStr = new Date(record.timestamp).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 
   return (
-    <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
-      {recent.map((rec, i) => {
-        const pct = Math.min(1, rec.tokensRemaining / capacity);
-        const barH = Math.max(2, pct * (H - 20));
-        const x = 10 + i * ((W - 20) / recent.length);
-        const y = H - 10 - barH;
-        return (
-          <g key={rec.id}>
-            <rect x={x} y={y} width={barW} height={barH} rx={2}
-              fill={rec.allowed ? "#4ade80" : "#f87171"} opacity={0.8} />
-          </g>
-        );
-      })}
-      <text x={10} y={H - 2} fill="#4b5563" fontSize={9}>older</text>
-      <text x={W - 10} y={H - 2} textAnchor="end" fill="#4b5563" fontSize={9}>newer</text>
-    </svg>
+    <div
+      className="px-4 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50/80 transition-colors"
+      style={{ animation: "slideDown 160ms ease-out" }}
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span
+          className={`px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${
+            record.allowed
+              ? "bg-emerald-100 text-emerald-800"
+              : "bg-rose-100 text-rose-800"
+          }`}
+        >
+          {record.allowed ? "Allowed" : "Blocked"}
+        </span>
+        <span className="text-slate-600 truncate">
+          {record.allowed
+            ? `${Math.floor(record.tokensRemaining)} tokens left`
+            : record.retryAfterMs !== undefined
+              ? `Empty · wait ${formatDuration(record.retryAfterMs / 1000)}`
+              : "Bucket empty"}
+        </span>
+      </div>
+      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">{timeStr}</span>
+    </div>
   );
 }
