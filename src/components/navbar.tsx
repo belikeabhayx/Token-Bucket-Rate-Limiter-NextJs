@@ -17,6 +17,7 @@ export interface NavItem {
 export const NAV_LINKS: readonly NavItem[] = [
   { label: "Token Bucket", href: "/" },
   { label: "How It Works", href: "/learn" },
+  { label: "About", href: "/about" },
 ];
 
 export function Navbar() {
