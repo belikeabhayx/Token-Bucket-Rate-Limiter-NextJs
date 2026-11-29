@@ -49,7 +49,7 @@ export function Navbar() {
           </span>
         </Link>
 
-        <ul className="flex items-center gap-1 overflow-x-auto">
+        <ul className="flex items-center gap-1">
           {NAV_LINKS.map((item) => {
             const isActive =
               item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
@@ -59,7 +59,7 @@ export function Navbar() {
                 <Link
                   href={item.href}
                   aria-current={isActive ? "page" : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     isActive
                       ? "bg-indigo-50 text-indigo-700"
                       : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
