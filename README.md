@@ -164,6 +164,7 @@ const bucket = new TokenBucket(new RedisStorage(redis, { ttlMs: 3_600_000 }));
 
 | Variable | Description |
 | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | Canonical production URL (e.g. `https://rate-limiter.abhxy.com`) used for `sitemap.xml`, `robots.txt`, canonical links, and Open Graph metadata. |
 | `ADMIN_RESET_TOKEN` | Required in `x-admin-token` header to authorize `DELETE /api/rate-limit-status?user=__all__` (global clear is disabled in production when unset). |
 
 ---

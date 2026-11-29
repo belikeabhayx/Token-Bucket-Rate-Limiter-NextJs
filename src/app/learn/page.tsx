@@ -1,10 +1,28 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { SITE_CONFIG, SITE_URL, serializeJsonLd } from "@/lib/site";
+
+const LEARN_DESCRIPTION =
+  "A beginner-friendly, detailed guide to what a rate limiter is, how the Token Bucket lazy-refill algorithm works, real-world use cases, and this project's architecture.";
 
 export const metadata: Metadata = {
-  title: "How It Works — Token Bucket Rate Limiter Lab",
-  description:
-    "A beginner-friendly, detailed guide to what a rate limiter is, where Token Bucket is used in production, and how this project is architected.",
+  title: "How Token Bucket Works",
+  description: LEARN_DESCRIPTION,
+  alternates: {
+    canonical: "/learn",
+  },
+  openGraph: {
+    type: "article",
+    url: `${SITE_URL}/learn`,
+    title: "How Token Bucket Works | Rate Limiter Lab",
+    description: LEARN_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "How Token Bucket Works | Rate Limiter Lab",
+    description: LEARN_DESCRIPTION,
+    creator: SITE_CONFIG.author.twitter,
+  },
 };
 
 const SECTIONS = [
@@ -103,8 +121,26 @@ const MODULES = [
 ];
 
 export default function LearnPage() {
+  const articleJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline: "Understanding the Token Bucket Rate Limiter",
+    description: LEARN_DESCRIPTION,
+    url: `${SITE_URL}/learn`,
+    mainEntityOfPage: `${SITE_URL}/learn`,
+    author: {
+      "@type": "Person",
+      name: SITE_CONFIG.author.name,
+      url: SITE_CONFIG.author.url,
+    },
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-[#f6f6f3] text-slate-900">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(articleJsonLd) }}
+      />
       <div className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* ── Left Sticky Table of Contents ─────────────────────────────── */}
         <aside className="hidden lg:block lg:col-span-3">

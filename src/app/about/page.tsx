@@ -1,10 +1,28 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { SITE_CONFIG, SITE_URL, serializeJsonLd } from "@/lib/site";
+
+const ABOUT_DESCRIPTION =
+  "About Abhay Chauhan, Manifest V3 Chrome Extension & Next.js Full-Stack Engineer, and the creator of Token Bucket Rate Limiter Lab.";
 
 export const metadata: Metadata = {
-  title: "About — Abhay Chauhan | Rate Limiter Lab",
-  description:
-    "About Abhay Chauhan, Manifest V3 Chrome Extension & Next.js Full-Stack Engineer, and the creator of Token Bucket Rate Limiter Lab.",
+  title: "About Abhay Chauhan",
+  description: ABOUT_DESCRIPTION,
+  alternates: {
+    canonical: "/about",
+  },
+  openGraph: {
+    type: "profile",
+    url: `${SITE_URL}/about`,
+    title: "About Abhay Chauhan | Rate Limiter Lab",
+    description: ABOUT_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "About Abhay Chauhan | Rate Limiter Lab",
+    description: ABOUT_DESCRIPTION,
+    creator: SITE_CONFIG.author.twitter,
+  },
 };
 
 const FEATURED_WORK = [
@@ -57,8 +75,30 @@ const SOCIAL_LINKS = [
 ] as const;
 
 export default function AboutPage() {
+  const profileJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    url: `${SITE_URL}/about`,
+    mainEntity: {
+      "@type": "Person",
+      name: SITE_CONFIG.author.name,
+      url: SITE_CONFIG.author.url,
+      jobTitle: "Manifest V3 Chrome Extension & Next.js Full-Stack Engineer",
+      sameAs: [
+        SITE_CONFIG.author.url,
+        SITE_CONFIG.author.github,
+        SITE_CONFIG.author.linkedin,
+        "https://x.com/belikeabhayx",
+      ],
+    },
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-[#f6f6f3] text-slate-900">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(profileJsonLd) }}
+      />
       <div className="max-w-4xl mx-auto px-6 py-8 space-y-6 pb-12">
         {/* ── Hero Profile Card ─────────────────────────────────────────── */}
         <section className="rounded-2xl border border-slate-200/90 bg-white p-7 shadow-2xs">
