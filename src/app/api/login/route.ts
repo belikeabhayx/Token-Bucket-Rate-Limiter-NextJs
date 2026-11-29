@@ -7,7 +7,7 @@ export async function POST(req: NextRequest) {
   const userId = req.nextUrl.searchParams.get("user") ?? "anonymous";
   const config = ENDPOINT_CONFIGS["login"]!;
   const key = BucketKey.compose(userId, "login");
-  const service = getService();
+  const service = getService("closed");
 
   const result = await service.consume(userId, "login", { key, tokens: 1, config });
   const headers = buildHeaders({

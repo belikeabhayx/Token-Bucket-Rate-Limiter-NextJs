@@ -2,6 +2,7 @@ import { TokenBucket } from "../algorithms/token-bucket";
 import type { IStorage, BucketKey, BucketConfig, TimestampMs, RateLimitLogEntry } from "../types/index";
 import { TimestampMs as TSHelper } from "../types/index";
 import { StorageUnavailable } from "../errors/index";
+import { computeFullAt } from "../utils/math";
 
 export type FailStrategy = "open" | "closed";
 
@@ -62,16 +63,45 @@ export class RateLimitService {
       this.onLog?.(logEntry);
 
       if (result.allowed) {
-        return { allowed: true, tokensRemaining: result.tokensRemaining, tokensConsumed: result.tokensConsumed, capacity: result.state.capacity, latencyMs };
+        return {
+          allowed: true,
+          tokensRemaining: result.tokensRemaining,
+          tokensConsumed: result.tokensConsumed,
+          resetAt: computeFullAt(result.state, now),
+          capacity: result.state.capacity,
+          latencyMs,
+        };
       }
       return { allowed: false, tokensRemaining: result.tokensRemaining, tokensConsumed: 0, retryAfterMs: result.retryAfter, resetAt: result.resetAt, capacity: result.state.capacity, latencyMs };
     } catch (err) {
       const latencyMs = performance.now() - startMs;
       if (err instanceof StorageUnavailable) {
         if (this.strategy === "open") {
+          this.onLog?.({
+            timestamp: now,
+            userId: userId as import("../types/index").UserId,
+            endpoint,
+            decision: "allowed",
+            tokensConsumed: request.tokens,
+            tokensRemaining: request.config.capacity,
+            bucketCapacity: request.config.capacity,
+            latencyMs,
+          });
           return { allowed: true, tokensRemaining: request.config.capacity, tokensConsumed: request.tokens, capacity: request.config.capacity, latencyMs, failedOpen: true };
         }
-        return { allowed: false, tokensRemaining: 0, tokensConsumed: 0, capacity: request.config.capacity, latencyMs, retryAfterMs: 5000 };
+        const retryAfterMs = 5000;
+        this.onLog?.({
+          timestamp: now,
+          userId: userId as import("../types/index").UserId,
+          endpoint,
+          decision: "rejected",
+          tokensConsumed: 0,
+          tokensRemaining: 0,
+          bucketCapacity: request.config.capacity,
+          latencyMs,
+          retryAfterMs,
+        });
+        return { allowed: false, tokensRemaining: 0, tokensConsumed: 0, capacity: request.config.capacity, latencyMs, retryAfterMs, resetAt: TSHelper.from(now + retryAfterMs) };
       }
       throw err;
     }

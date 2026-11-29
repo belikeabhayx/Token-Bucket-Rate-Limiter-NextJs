@@ -1,5 +1,5 @@
 import { MemoryStorage } from "../storage/memory-storage";
-import { RateLimitService } from "../services/rate-limit-service";
+import { RateLimitService, type FailStrategy } from "../services/rate-limit-service";
 import type { RateLimitLogEntry, SSEEvent } from "../types/index";
 
 // ── Global singleton declarations ─────────────────────────────────────────────
@@ -8,6 +8,7 @@ type SSEListener = (event: SSEEvent) => void;
 declare global {
   var __rateLimitStorage: MemoryStorage | undefined;
   var __rateLimitService: RateLimitService | undefined;
+  var __rateLimitClosedService: RateLimitService | undefined;
   var __rateLimitListeners: Set<SSEListener> | undefined;
   var __rateLimitLogStore: RateLimitLogEntry[] | undefined;
 }
@@ -64,7 +65,18 @@ function getStorage(): MemoryStorage {
   return globalThis.__rateLimitStorage;
 }
 
-export function getService(): RateLimitService {
+export function getService(strategy: FailStrategy = "open"): RateLimitService {
+  if (strategy === "closed") {
+    if (!globalThis.__rateLimitClosedService) {
+      globalThis.__rateLimitClosedService = new RateLimitService({
+        storage: getStorage(),
+        onStorageError: "closed",
+        onLog: pushLog,
+      });
+    }
+    return globalThis.__rateLimitClosedService;
+  }
+
   if (!globalThis.__rateLimitService) {
     globalThis.__rateLimitService = new RateLimitService({
       storage: getStorage(),
