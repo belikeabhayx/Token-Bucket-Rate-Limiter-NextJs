@@ -2,41 +2,57 @@ import { MemoryStorage } from "../storage/memory-storage";
 import { RateLimitService } from "../services/rate-limit-service";
 import type { RateLimitLogEntry, SSEEvent } from "../types/index";
 
-// ── SSE event bus ─────────────────────────────────────────────────────────────
+// ── Global singleton declarations ─────────────────────────────────────────────
 type SSEListener = (event: SSEEvent) => void;
-const listeners = new Set<SSEListener>();
+
+declare global {
+  var __rateLimitStorage: MemoryStorage | undefined;
+  var __rateLimitService: RateLimitService | undefined;
+  var __rateLimitListeners: Set<SSEListener> | undefined;
+  var __rateLimitLogStore: RateLimitLogEntry[] | undefined;
+}
+
+// ── SSE event bus (shared on globalThis to survive HMR / route bundle splits) ─
+function getListeners(): Set<SSEListener> {
+  if (!globalThis.__rateLimitListeners) {
+    globalThis.__rateLimitListeners = new Set<SSEListener>();
+  }
+  return globalThis.__rateLimitListeners;
+}
 
 export const eventBus = {
   subscribe: (fn: SSEListener) => {
-    listeners.add(fn);
-    return () => listeners.delete(fn);
+    const set = getListeners();
+    set.add(fn);
+    return () => set.delete(fn);
   },
   emit: (event: SSEEvent) => {
-    for (const fn of listeners) fn(event);
+    for (const fn of getListeners()) fn(event);
   },
 };
 
 // ── Log store ─────────────────────────────────────────────────────────────────
 const MAX_LOG = 200;
-const logStore: RateLimitLogEntry[] = [];
+
+function getLogStore(): RateLimitLogEntry[] {
+  if (!globalThis.__rateLimitLogStore) {
+    globalThis.__rateLimitLogStore = [];
+  }
+  return globalThis.__rateLimitLogStore;
+}
 
 export function getLogs(): RateLimitLogEntry[] {
-  return [...logStore];
+  return [...getLogStore()];
 }
 
 function pushLog(entry: RateLimitLogEntry) {
-  logStore.push(entry);
-  if (logStore.length > MAX_LOG) logStore.shift();
+  const store = getLogStore();
+  store.push(entry);
+  if (store.length > MAX_LOG) store.shift();
   eventBus.emit({ type: "request-log", payload: entry });
 }
 
 // ── Singleton storage + service ───────────────────────────────────────────────
-declare global {
-  // eslint-disable-next-line no-var
-  var __rateLimitStorage: MemoryStorage | undefined;
-  // eslint-disable-next-line no-var
-  var __rateLimitService: RateLimitService | undefined;
-}
 
 function getStorage(): MemoryStorage {
   if (!globalThis.__rateLimitStorage) {
