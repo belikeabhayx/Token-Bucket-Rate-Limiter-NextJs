@@ -141,7 +141,7 @@ export default function LearnPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(articleJsonLd) }}
       />
-      <div className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
         {/* ── Left Sticky Table of Contents ─────────────────────────────── */}
         <aside className="hidden lg:block lg:col-span-3">
           <div className="sticky top-6 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs">
@@ -175,7 +175,7 @@ export default function LearnPage() {
         {/* ── Main Article Content ──────────────────────────────────────── */}
         <article className="lg:col-span-9 space-y-10 pb-12 max-w-[74ch]">
           {/* Hero Header */}
-          <header className="rounded-2xl border border-slate-200/90 bg-white p-7 shadow-2xs">
+          <header className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-2xs">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
               Understanding the Token Bucket Rate Limiter
             </h1>
@@ -203,6 +203,24 @@ export default function LearnPage() {
               </span>
             </div>
           </header>
+
+          {/* Mobile Quick-Jump Table of Contents */}
+          <div className="lg:hidden rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2.5">
+              On This Page
+            </p>
+            <nav aria-label="Mobile table of contents" className="flex flex-wrap gap-1.5">
+              {SECTIONS.map((s) => (
+                <a
+                  key={s.id}
+                  href={`#${s.id}`}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs font-medium text-slate-700 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors"
+                >
+                  {s.label}
+                </a>
+              ))}
+            </nav>
+          </div>
 
           {/* Section 1: What is a Rate Limiter? */}
           <section id="what-is-it" className="scroll-mt-6 space-y-4">
@@ -406,7 +424,7 @@ currentTokens  = min(capacity, storedTokens + accruedTokens)`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <h3 className="text-sm font-bold text-slate-900">{m.role}</h3>
-                    <code className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                    <code className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 break-all sm:break-normal">
                       {m.path}
                     </code>
                   </div>

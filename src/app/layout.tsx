@@ -74,13 +74,13 @@ const appJsonLd = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
-      <body className="h-dvh w-screen overflow-hidden flex flex-col bg-[#f6f6f3] text-slate-900">
+      <body className="min-h-dvh lg:h-dvh w-full overflow-x-hidden lg:overflow-hidden flex flex-col bg-[#f6f6f3] text-slate-900">
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: serializeJsonLd(appJsonLd) }}
         />
         <Navbar />
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
+        <div className="flex-1 min-h-0 flex flex-col lg:overflow-hidden">{children}</div>
       </body>
     </html>
   );

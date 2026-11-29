@@ -357,13 +357,15 @@ export default function Dashboard() {
   const acceptPct = stats.count > 0 ? (stats.allowed / stats.count) * 100 : 0;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#f6f6f3] text-slate-900">
+    <div className="flex-1 min-h-0 flex flex-col lg:overflow-hidden bg-[#f6f6f3] text-slate-900">
       {/* ── Scenario & User Bar ─────────────────────────────────────────── */}
-      <div className="h-12 shrink-0 border-b border-slate-200/90 bg-white px-5 flex items-center justify-between gap-4">
+      <div className="shrink-0 border-b border-slate-200/90 bg-white px-3 sm:px-5 py-2 lg:py-0 lg:h-12 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
         {/* Scenario Picker */}
-        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
-          <span className="text-xs font-semibold text-slate-400 shrink-0">Scenario</span>
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold text-slate-400 shrink-0 hidden sm:inline">
+            Scenario
+          </span>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
             {SCENARIOS.map((s) => {
               const active = s.id === endpoint;
               return (
@@ -376,7 +378,7 @@ export default function Dashboard() {
                       resetContextState();
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap border ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 border ${
                     active
                       ? "bg-slate-900 text-white border-slate-900 shadow-xs"
                       : "bg-slate-50 text-slate-700 border-slate-200/80 hover:bg-slate-100"
@@ -384,7 +386,7 @@ export default function Dashboard() {
                 >
                   <span>{s.label}</span>
                   <span
-                    className={`text-[11px] font-normal ${
+                    className={`hidden xl:inline text-[11px] font-normal ${
                       active ? "text-slate-300" : "text-slate-400"
                     }`}
                   >
@@ -397,8 +399,10 @@ export default function Dashboard() {
         </div>
 
         {/* User Picker */}
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="text-xs font-semibold text-slate-400 hidden lg:inline">User</span>
+        <div className="flex items-center gap-2 shrink-0 overflow-x-auto no-scrollbar">
+          <span className="text-xs font-semibold text-slate-400 shrink-0 hidden sm:inline lg:hidden xl:inline">
+            User
+          </span>
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
             {USERS.map((u) => {
               const active = u.id === user;
@@ -413,7 +417,7 @@ export default function Dashboard() {
                       resetContextState();
                     }
                   }}
-                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
                     active
                       ? "bg-white text-slate-900 shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
@@ -432,17 +436,17 @@ export default function Dashboard() {
       </div>
 
       {/* ── Main Single-Screen Workspace ────────────────────────────────── */}
-      <main className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden">
+      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:overflow-hidden">
         {/* ── Left 8 Cols: Unified Interactive Visual Pipeline ──────────── */}
-        <section className="col-span-8 min-h-0 flex flex-col p-4 gap-3 overflow-hidden">
+        <section className="lg:col-span-8 min-h-0 flex flex-col p-3 sm:p-4 gap-3 lg:overflow-hidden">
           {/* Interactive Pipeline Canvas */}
           <div className="flex-1 min-h-0 rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-16px_rgba(15,23,42,0.12)] flex flex-col overflow-hidden relative">
             {/* Subtle top bar inside canvas */}
-            <div className="h-10 shrink-0 px-4 border-b border-slate-100 flex items-center justify-between text-xs">
+            <div className="min-h-10 py-2 sm:py-0 px-3 sm:px-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
                 <span className="font-bold text-slate-800">Live Simulation</span>
-                <span className="text-slate-300">·</span>
-                <span className="text-slate-500">
+                <span className="text-slate-300 hidden sm:inline">·</span>
+                <span className="text-slate-500 hidden sm:inline">
                   Watch requests travel from{" "}
                   <strong style={{ color: currentUser.color }}>{currentUser.label}</strong> through
                   the bucket
@@ -466,28 +470,30 @@ export default function Dashboard() {
             </div>
 
             {/* Unified Animated Stage */}
-            <div className="flex-1 min-h-0 relative lab-grid flex items-center justify-between px-6 py-4 overflow-hidden">
-              {/* SVG Pipe Layer behind nodes */}
+            <div className="flex-1 min-h-0 relative lab-grid flex flex-col md:flex-row items-center justify-between gap-4 md:gap-2 px-4 xl:px-6 py-5 md:py-4 overflow-hidden">
+              {/* SVG Pipe Layer behind nodes (desktop/tablet horizontal layout) */}
               <PipelineTracks packets={packets} gateFlash={gateFlash} />
 
               {/* LEFT NODE: User / Client */}
-              <div className="relative z-10 w-[132px] shrink-0 flex flex-col items-center">
+              <div className="relative z-10 flex flex-row md:flex-col items-center gap-3 md:gap-0 md:w-[116px] xl:w-[132px] shrink-0">
                 <div
-                  className="w-16 h-16 rounded-2xl border-2 flex items-center justify-center shadow-sm transition-transform duration-150"
+                  className="w-11 h-11 md:w-16 md:h-16 rounded-2xl border-2 flex items-center justify-center shadow-sm transition-transform duration-150 shrink-0"
                   style={{
                     backgroundColor: currentUser.bg,
                     borderColor: currentUser.color,
                     transform: gateFlash ? "scale(1.05)" : "scale(1)",
                   }}
                 >
-                  <span className="text-xl font-bold" style={{ color: currentUser.color }}>
+                  <span className="text-base md:text-xl font-bold" style={{ color: currentUser.color }}>
                     {currentUser.label[0]}
                   </span>
                 </div>
-                <p className="text-sm font-bold text-slate-900 mt-2">{currentUser.label}</p>
-                <p className="text-[11px] text-slate-500 text-center leading-tight mt-0.5">
-                  Sends requests
-                </p>
+                <div className="text-left md:text-center">
+                  <p className="text-sm font-bold text-slate-900 md:mt-2">{currentUser.label}</p>
+                  <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                    Sends requests
+                  </p>
+                </div>
               </div>
 
               {/* CENTER HERO: Refill Tap + Visual Token Coins Bucket */}
@@ -540,7 +546,7 @@ export default function Dashboard() {
               </div>
 
               {/* RIGHT NODES: Y-Fork Outcomes (Allowed vs Blocked) */}
-              <div className="relative z-10 w-[148px] shrink-0 flex flex-col justify-between h-[220px]">
+              <div className="relative z-10 grid grid-cols-2 md:flex md:flex-col md:justify-between gap-3 md:gap-0 w-full max-w-[320px] md:w-[136px] xl:w-[148px] md:h-[220px] shrink-0">
                 {/* Top Outcome: Allowed -> API Server */}
                 <div
                   className={`rounded-2xl border-2 px-3.5 py-3 bg-white shadow-xs transition-all ${
@@ -609,13 +615,13 @@ export default function Dashboard() {
             </div>
 
             {/* Tactile Action Playbar docked at bottom of canvas */}
-            <div className="shrink-0 border-t border-slate-200/80 bg-slate-50/90 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+            <div className="shrink-0 border-t border-slate-200/80 bg-slate-50/90 px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={busyAction === "s1"}
                   onClick={() => void sendRequests(1, "s1")}
-                  className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+                  className="col-span-2 sm:col-span-1 h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-semibold shadow-xs transition-all cursor-pointer disabled:opacity-60"
                 >
                   Send 1 Request
                 </button>
@@ -638,7 +644,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => setIsSpamming((v) => !v)}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  className={`col-span-2 sm:col-span-1 h-9 px-3.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                     isSpamming
                       ? "bg-rose-600 border-rose-600 text-white hover:bg-rose-700 shadow-xs"
                       : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100 shadow-2xs"
@@ -652,7 +658,7 @@ export default function Dashboard() {
                 type="button"
                 disabled={busyAction === "reset"}
                 onClick={() => void resetBucket()}
-                className="h-9 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                className="w-full sm:w-auto h-9 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
               >
                 Refill to Full
               </button>
@@ -660,7 +666,7 @@ export default function Dashboard() {
           </div>
 
           {/* Interactive Beginner Discovery Missions */}
-          <div className="shrink-0 grid grid-cols-3 gap-3">
+          <div className="shrink-0 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
             <MissionPill
               step="1"
               done={missions.sentFirst}
@@ -683,7 +689,7 @@ export default function Dashboard() {
         </section>
 
         {/* ── Right 4 Cols: Plain-English Explainer + Live Feed ─────────── */}
-        <aside className="col-span-4 min-h-0 flex flex-col border-l border-slate-200/90 bg-white overflow-hidden">
+        <aside className="lg:col-span-4 min-h-0 flex flex-col border-t lg:border-t-0 lg:border-l border-slate-200/90 bg-white lg:overflow-hidden">
           {/* Dynamic Plain-English "Why?" Card */}
           <div className="shrink-0 p-4 border-b border-slate-200/90">
             <div className="flex items-center justify-between mb-2.5">
@@ -773,9 +779,9 @@ export default function Dashboard() {
               )}
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
+            <div className="flex-1 min-h-0 max-h-72 lg:max-h-none overflow-y-auto divide-y divide-slate-100">
               {log.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                <div className="py-10 lg:py-0 lg:h-full flex flex-col items-center justify-center px-6 text-center">
                   <p className="text-xs font-semibold text-slate-600">No requests yet</p>
                   <p className="text-xs text-slate-400 mt-1 max-w-[26ch]">
                     Every request you send will show up here in real time.
@@ -810,7 +816,7 @@ function PipelineTracks({
     <svg
       viewBox="0 0 800 320"
       preserveAspectRatio="none"
-      className="absolute inset-0 w-full h-full pointer-events-none"
+      className="hidden md:block absolute inset-0 w-full h-full pointer-events-none"
       aria-hidden="true"
     >
       {/* Static pipe rails */}
@@ -892,7 +898,7 @@ function TokenCoinsBucket({
 
   return (
     <div
-      className={`w-[236px] rounded-b-3xl rounded-t-md border-x-[3px] border-b-[3px] border-t-0 px-3.5 py-3.5 transition-colors shadow-inner ${
+      className={`w-full max-w-[236px] rounded-b-3xl rounded-t-md border-x-[3px] border-b-[3px] border-t-0 px-3.5 py-3.5 transition-colors shadow-inner ${
         isEmpty
           ? "border-rose-300 bg-rose-50/50"
           : "border-slate-300 bg-slate-100/75"
