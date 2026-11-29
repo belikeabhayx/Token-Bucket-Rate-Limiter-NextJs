@@ -56,15 +56,12 @@ export default function Dashboard() {
   const [status, setStatus] = useState<BucketStatus | null>(null);
   const [log, setLog] = useState<RequestRecord[]>([]);
   const [connected, setConnected] = useState(false);
-  const [capacity, setCapacity] = useState(10);
-  const [refillRate, setRefillRate] = useState(2);
   const [isSpamming, setIsSpamming] = useState(false);
   const [stats, setStats] = useState({ allowed: 0, rejected: 0, totalLatency: 0, count: 0 });
   const [animatingTokens, setAnimatingTokens] = useState(false);
   const [lastDecision, setLastDecision] = useState<"allowed" | "rejected" | null>(null);
 
-  const spamRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const animTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── SSE Connection ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -95,10 +92,14 @@ export default function Dashboard() {
         }));
         setLastDecision(entry.decision);
         setAnimatingTokens(true);
-        setTimeout(() => setAnimatingTokens(false), 600);
+        if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
+        animTimeoutRef.current = setTimeout(() => setAnimatingTokens(false), 600);
       }
     };
-    return () => es.close();
+    return () => {
+      es.close();
+      if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
+    };
   }, [user, endpoint]);
 
   // ── Bucket polling (every 500ms) ──────────────────────────────────────────
@@ -110,10 +111,20 @@ export default function Dashboard() {
   }, [user, endpoint]);
 
   useEffect(() => {
-    void pollStatus();
-    pollRef.current = setInterval(() => { void pollStatus(); }, 500);
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [pollStatus]);
+    let active = true;
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch(`/api/rate-limit-status?user=${user}&endpoint=${endpoint}`);
+        if (active && res.ok) setStatus(await res.json() as BucketStatus);
+      } catch { /* ignore */ }
+    };
+    void fetchStatus();
+    const id = setInterval(() => { void fetchStatus(); }, 500);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [user, endpoint]);
 
   // ── Request sender ─────────────────────────────────────────────────────────
   const sendRequests = useCallback(async (count: number) => {
@@ -126,19 +137,30 @@ export default function Dashboard() {
     await pollStatus();
   }, [user, endpoint, pollStatus]);
 
-  const startSpam = useCallback(() => {
-    if (isSpamming) return;
-    setIsSpamming(true);
+  useEffect(() => {
+    if (!isSpamming) return;
+    let active = true;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const fire = () => {
+      if (!active) return;
       void sendRequests(1);
-      spamRef.current = setTimeout(fire, 200);
+      timerId = setTimeout(fire, 200);
     };
     fire();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [isSpamming, sendRequests]);
 
-  const stopSpam = useCallback(() => {
-    setIsSpamming(false);
-    if (spamRef.current) clearTimeout(spamRef.current);
+  const startSpam = useCallback(() => setIsSpamming(true), []);
+  const stopSpam = useCallback(() => setIsSpamming(false), []);
+
+  const resetContextState = useCallback(() => {
+    setStatus(null);
+    setLog([]);
+    setStats({ allowed: 0, rejected: 0, totalLatency: 0, count: 0 });
+    setLastDecision(null);
   }, []);
 
   const resetBucket = useCallback(async () => {
@@ -154,14 +176,19 @@ export default function Dashboard() {
     await sendRequests(burst);
   }, [sendRequests]);
 
-  const tokens = status?.tokens ?? capacity;
-  const cap = status?.capacity ?? capacity;
+  const defaultConfig = ENDPOINT_CONFIG[endpoint];
+  const tokens = status?.tokens ?? defaultConfig.capacity;
+  const cap = status?.capacity ?? defaultConfig.capacity;
+  const currentRefillRate = status?.refillRate ?? defaultConfig.refillRate;
   const fillPct = Math.max(0, Math.min(100, (tokens / cap) * 100));
   const avgLatency = stats.count > 0 ? (stats.totalLatency / stats.count).toFixed(1) : "—";
 
-  const retryAfterSec = status
-    ? Math.max(0, (cap - tokens) / (status.refillRate || 1))
-    : 0;
+  const retryAfterSec =
+    status && tokens < 1
+      ? status.refillRate > 0
+        ? (1 - tokens) / status.refillRate
+        : Infinity
+      : 0;
 
   return (
     <div className="min-h-screen bg-gray-950 text-gray-100 font-sans">
@@ -194,7 +221,7 @@ export default function Dashboard() {
             <div className="grid grid-cols-2 gap-3 mt-5">
               <Stat label="Tokens" value={tokens.toFixed(2)} color="text-violet-300" />
               <Stat label="Capacity" value={String(cap)} color="text-blue-300" />
-              <Stat label="Refill/sec" value={(status?.refillRate ?? refillRate).toFixed(4)} color="text-emerald-300" />
+              <Stat label="Refill/sec" value={currentRefillRate.toFixed(4)} color="text-emerald-300" />
               <Stat label="Fill %" value={`${fillPct.toFixed(1)}%`} color="text-amber-300" />
             </div>
           </div>
@@ -203,7 +230,7 @@ export default function Dashboard() {
           <div className="bg-gray-900 rounded-2xl border border-gray-800 p-6">
             <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-4">Timing</h2>
             <div className="space-y-3">
-              <TimingRow label="Retry After" value={status ? `${retryAfterSec.toFixed(1)}s` : "—"} />
+              <TimingRow label="Retry After" value={status ? (Number.isFinite(retryAfterSec) ? `${retryAfterSec.toFixed(1)}s` : "∞") : "—"} />
               <TimingRow label="Time to Full" value={status ? `${(status.timeToFullMs / 1000).toFixed(1)}s` : "—"} />
               <TimingRow label="Last Refill" value={status ? new Date(status.lastRefillAt).toLocaleTimeString() : "—"} />
               <TimingRow label="Full At" value={status ? new Date(status.fullAt).toLocaleTimeString() : "—"} />
@@ -221,7 +248,7 @@ export default function Dashboard() {
               <p className="text-xs text-gray-500 mb-2">User</p>
               <div className="flex gap-2 flex-wrap">
                 {USERS.map(u => (
-                  <button key={u} onClick={() => { setUser(u); setLog([]); }}
+                  <button key={u} onClick={() => { setUser(u); resetContextState(); }}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${user === u
                         ? "border-transparent text-gray-950"
                         : "border-gray-700 text-gray-400 hover:border-gray-500"
@@ -236,7 +263,7 @@ export default function Dashboard() {
               <p className="text-xs text-gray-500 mb-2">Endpoint</p>
               <div className="flex gap-2 flex-wrap">
                 {ENDPOINTS.map(ep => (
-                  <button key={ep} onClick={() => { setEndpoint(ep); setLog([]); }}
+                  <button key={ep} onClick={() => { setEndpoint(ep); resetContextState(); }}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${endpoint === ep
                         ? "border-transparent text-gray-950"
                         : "border-gray-700 text-gray-400 hover:border-gray-500"
