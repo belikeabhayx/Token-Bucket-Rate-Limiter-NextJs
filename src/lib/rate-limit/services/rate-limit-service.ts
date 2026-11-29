@@ -32,7 +32,7 @@ export interface ServiceConsumeRequest {
 export class RateLimitService {
   private readonly bucket: TokenBucket;
   private readonly strategy: FailStrategy;
-  private readonly onLog?: (entry: RateLimitLogEntry) => void;
+  private readonly onLog: ((entry: RateLimitLogEntry) => void) | undefined;
 
   constructor({ storage, onStorageError = "open", onLog }: RateLimitServiceOptions) {
     this.bucket = new TokenBucket(storage);
@@ -57,7 +57,7 @@ export class RateLimitService {
         tokensRemaining: result.tokensRemaining,
         bucketCapacity: result.state.capacity,
         latencyMs,
-        retryAfterMs: result.allowed ? undefined : result.retryAfter,
+        ...(result.allowed ? {} : { retryAfterMs: result.retryAfter }),
       };
       this.onLog?.(logEntry);
 

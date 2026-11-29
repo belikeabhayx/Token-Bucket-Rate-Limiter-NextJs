@@ -25,8 +25,8 @@ export const ENDPOINT_CONFIGS: Record<string, BucketConfig> = {
 export function buildHeaders(params: {
   capacity: number;
   remaining: number;
-  resetAt?: number;   // ms timestamp
-  retryAfterMs?: number;
+  resetAt?: number | undefined;   // ms timestamp
+  retryAfterMs?: number | undefined;
 }): Record<string, string> {
   const headers: Record<string, string> = {
     "X-RateLimit-Limit": String(params.capacity),

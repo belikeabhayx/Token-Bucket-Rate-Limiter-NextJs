@@ -84,7 +84,7 @@ export default function Dashboard() {
           allowed: entry.decision === "allowed",
           tokensRemaining: entry.tokensRemaining,
           latencyMs: entry.latencyMs,
-          retryAfterMs: entry.retryAfterMs,
+          ...(entry.retryAfterMs !== undefined ? { retryAfterMs: entry.retryAfterMs } : {}),
         };
         setLog(prev => [rec, ...prev].slice(0, 50));
         setStats(prev => ({
