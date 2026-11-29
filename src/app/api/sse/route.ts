@@ -25,30 +25,25 @@ import { TimestampMs } from "@/lib/rate-limit/types";
  *
  * Format: Each event is `data: <JSON>\n\n` (SSE spec).
  */
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
   const encoder = new TextEncoder();
 
   function formatEvent(event: SSEEvent): Uint8Array {
     return encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
   }
 
+  let cleanup = () => {};
+
   const stream = new ReadableStream({
     start(controller) {
-      // Send an immediate "connected" event so the client knows the stream is live.
-      controller.enqueue(
-        formatEvent({
-          type: "connected",
-          payload: { timestamp: TimestampMs.now() },
-        }),
-      );
+      let closed = false;
 
       // Subscribe to the in-process event bus.
       const unsub = eventBus.subscribe((event) => {
         try {
           controller.enqueue(formatEvent(event));
         } catch {
-          // Stream was closed (client disconnected). Unsubscribe to prevent leaks.
-          unsub();
+          cleanup();
         }
       });
 
@@ -57,17 +52,39 @@ export async function GET(_req: NextRequest) {
         try {
           controller.enqueue(encoder.encode(": ping\n\n"));
         } catch {
-          clearInterval(keepAlive);
-          unsub();
+          cleanup();
         }
       }, 15_000);
 
-      // Cleanup when the client disconnects.
-      // Note: ReadableStream cancel is called when the response body is closed.
-      return () => {
+      cleanup = () => {
+        if (closed) return;
+        closed = true;
         clearInterval(keepAlive);
         unsub();
+        req.signal.removeEventListener("abort", cleanup);
+        try {
+          controller.close();
+        } catch {
+          // Controller may already be closed.
+        }
       };
+
+      req.signal.addEventListener("abort", cleanup, { once: true });
+
+      // Send an immediate "connected" event so the client knows the stream is live.
+      try {
+        controller.enqueue(
+          formatEvent({
+            type: "connected",
+            payload: { timestamp: TimestampMs.now() },
+          }),
+        );
+      } catch {
+        cleanup();
+      }
+    },
+    cancel() {
+      cleanup();
     },
   });
 
