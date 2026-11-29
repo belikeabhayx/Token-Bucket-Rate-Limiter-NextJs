@@ -280,4 +280,24 @@ describe("edge cases", () => {
     expect(rejected).toBe(89);
 
   });
+
+  it("evicts least-recently-used bucket rather than oldest inserted", async () => {
+    const lruStorage = new MemoryStorage({ evictionIntervalMs: 0, maxBuckets: 2 });
+    const lruBucket = new TokenBucket(lruStorage);
+    const k1 = BucketKey.compose("u1", "api");
+    const k2 = BucketKey.compose("u2", "api");
+    const k3 = BucketKey.compose("u3", "api");
+
+    await lruBucket.consume({ key: k1, tokens: 1, config, now: T0 });
+    await lruBucket.consume({ key: k2, tokens: 1, config, now: T0 });
+    // Touch k1 so k2 becomes least-recently-used
+    await lruBucket.peek(k1, config, T0);
+    // Insert k3 → should evict k2, not k1
+    await lruBucket.consume({ key: k3, tokens: 1, config, now: T0 });
+
+    expect(await lruStorage.get(k1)).not.toBeNull();
+    expect(await lruStorage.get(k2)).toBeNull();
+    expect(await lruStorage.get(k3)).not.toBeNull();
+    lruStorage.destroy();
+  });
 });

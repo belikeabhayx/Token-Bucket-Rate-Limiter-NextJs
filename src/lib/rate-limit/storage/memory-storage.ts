@@ -43,7 +43,6 @@
  */
 
 import type { IStorage, BucketKey, BucketState } from "../types/index";
-import { TimestampMs } from "../types/index";
 import { StorageUnavailable } from "../errors/index";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -142,6 +141,8 @@ export class MemoryStorage implements IStorage {
       const newState = updater(current);
 
       const now = Date.now();
+      // Delete before set so Map iteration order reflects recency (true LRU).
+      this.store.delete(key);
       this.store.set(key, { state: newState, lastAccessedAt: now });
 
       this.enforceMaxBuckets();
@@ -160,12 +161,16 @@ export class MemoryStorage implements IStorage {
   async get(key: BucketKey): Promise<BucketState | null> {
     const entry = this.store.get(key);
     if (entry) {
-      entry.lastAccessedAt = Date.now(); // update LRU
+      entry.lastAccessedAt = Date.now();
+      // Move to most-recently-used position in Map iteration order.
+      this.store.delete(key);
+      this.store.set(key, entry);
     }
     return entry?.state ?? null;
   }
 
   async set(key: BucketKey, state: BucketState): Promise<void> {
+    this.store.delete(key);
     this.store.set(key, { state, lastAccessedAt: Date.now() });
     this.enforceMaxBuckets();
   }
@@ -222,12 +227,11 @@ export class MemoryStorage implements IStorage {
    * We evict ONE at a time (amortized) rather than doing a full scan.
    */
   private enforceMaxBuckets(): void {
-    if (this.store.size > this.maxBuckets) {
-      // Delete the first (oldest) entry.
+    while (this.store.size > this.maxBuckets) {
+      // Delete the first (least-recently-used) entry.
       const firstKey = this.store.keys().next().value;
-      if (firstKey !== undefined) {
-        this.store.delete(firstKey);
-      }
+      if (firstKey === undefined) break;
+      this.store.delete(firstKey);
     }
   }
 }
