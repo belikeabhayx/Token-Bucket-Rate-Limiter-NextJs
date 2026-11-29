@@ -138,6 +138,14 @@ export type ConsumeOutcome =
  * @returns               - Success with new state, or failure with retry info
  */
 export function tryConsume(state: BucketState, tokensRequested: number): ConsumeOutcome {
+  if (!Number.isFinite(tokensRequested) || tokensRequested <= 0) {
+    throw new InvalidConfiguration({
+      field: "tokensRequested",
+      value: tokensRequested,
+      reason: "must be a finite positive number",
+    });
+  }
+
   if (state.tokens >= tokensRequested) {
     return {
       success: true,
@@ -231,31 +239,32 @@ export function createInitialState(config: BucketConfig, now: TimestampMs): Buck
  * Call this at application startup, not on every request.
  */
 export function validateConfig(config: BucketConfig): void {
-
-  if (config.capacity <= 0) {
+  if (!Number.isFinite(config.capacity) || config.capacity <= 0) {
     throw new InvalidConfiguration({
       field: "capacity",
       value: config.capacity,
-      reason: "must be a positive number",
+      reason: "must be a finite positive number",
     });
   }
 
-  if (config.refillRate < 0) {
+  if (!Number.isFinite(config.refillRate) || config.refillRate < 0) {
     throw new InvalidConfiguration({
       field: "refillRate",
       value: config.refillRate,
-      reason: "must be >= 0 (use 0 for a one-time bucket that never refills)",
+      reason: "must be a finite number >= 0 (use 0 for a one-time bucket that never refills)",
     });
   }
 
   if (
     config.initialTokens !== undefined &&
-    (config.initialTokens < 0 || config.initialTokens > config.capacity)
+    (!Number.isFinite(config.initialTokens) ||
+      config.initialTokens < 0 ||
+      config.initialTokens > config.capacity)
   ) {
     throw new InvalidConfiguration({
       field: "initialTokens",
       value: config.initialTokens,
-      reason: `must be between 0 and capacity (${config.capacity})`,
+      reason: `must be a finite number between 0 and capacity (${config.capacity})`,
     });
   }
 }

@@ -6,6 +6,7 @@
  */
 
 import type { BucketConfig } from "../types/index";
+import { validateConfig } from "../utils/math";
 
 export const ENDPOINT_CONFIGS: Record<string, BucketConfig> = {
   demo: { capacity: 10, refillRate: 2 },        // 10 tokens, 2/sec
@@ -13,6 +14,10 @@ export const ENDPOINT_CONFIGS: Record<string, BucketConfig> = {
   search: { capacity: 20, refillRate: 5 },         // 20 tokens, 5/sec
   upload: { capacity: 2, refillRate: 1 / 3600 },  // 2 tokens, 1/hr
 } as const;
+
+for (const config of Object.values(ENDPOINT_CONFIGS)) {
+  validateConfig(config);
+}
 
 /**
  * Build standard rate-limit response headers (RFC 6585 compatible).

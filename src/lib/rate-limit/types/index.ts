@@ -44,9 +44,9 @@ export type UserId = Brand<string, "UserId">;
 
 export const BucketKey = {
   create: (value: string): BucketKey => value as BucketKey,
-  /** Canonical format: `token-bucket:<userId>:<endpoint>` */
+  /** Canonical format: `token-bucket:<userId>:<endpoint>` (segments URI-encoded to prevent `:` collisions) */
   compose: (userId: string, endpoint: string): BucketKey =>
-    `token-bucket:${userId}:${endpoint}` as BucketKey,
+    `token-bucket:${encodeURIComponent(userId)}:${encodeURIComponent(endpoint)}` as BucketKey,
 } as const;
 
 export const TimestampMs = {

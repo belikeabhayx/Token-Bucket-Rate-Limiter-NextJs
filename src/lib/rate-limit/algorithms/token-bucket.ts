@@ -88,6 +88,7 @@ import {
   computeTimeToFull,
   computeRetryAfterMs,
 } from "../utils/math";
+import { InvalidConfiguration } from "../errors/index";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // § Token Bucket Implementation
@@ -131,6 +132,14 @@ export class TokenBucket implements ITokenBucket {
    */
   async consume(request: ConsumeRequest): Promise<ConsumeResult> {
     const { key, tokens: tokensRequested, config, now } = request;
+
+    if (!Number.isFinite(tokensRequested) || tokensRequested <= 0) {
+      throw new InvalidConfiguration({
+        field: "tokens",
+        value: tokensRequested,
+        reason: "must be a finite positive number",
+      });
+    }
 
     // If the storage backend provides a native atomic consume (e.g. Redis Lua script),
     // delegate directly so read-refill-consume-write executes atomically on the server.

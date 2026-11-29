@@ -32,6 +32,14 @@ export async function DELETE(req: NextRequest) {
   const config = ENDPOINT_CONFIGS[endpoint] ?? ENDPOINT_CONFIGS["demo"]!;
 
   if (userId === "__all__") {
+    const adminToken = process.env.ADMIN_RESET_TOKEN;
+    const providedToken = req.headers.get("x-admin-token");
+    if (
+      (process.env.NODE_ENV === "production" && !adminToken) ||
+      (adminToken && providedToken !== adminToken)
+    ) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     clearStorage();
     return NextResponse.json({ message: "All buckets cleared" });
   }

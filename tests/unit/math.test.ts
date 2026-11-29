@@ -20,8 +20,10 @@ import {
   computeRetryAfterMs,
   computeFullAt,
   createInitialState,
+  validateConfig,
 } from "@/lib/rate-limit/utils/math";
-import { TimestampMs, type BucketState } from "@/lib/rate-limit/types";
+import { BucketKey, TimestampMs, type BucketState } from "@/lib/rate-limit/types";
+import { InvalidConfiguration } from "@/lib/rate-limit/errors";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // § Test fixtures
@@ -248,5 +250,31 @@ describe("createInitialState", () => {
       T0,
     );
     expect(state.tokens).toBe(3);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// § Input validation & key safety
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("validation & key safety", () => {
+  it("rejects non-positive or non-finite tokensRequested in tryConsume", () => {
+    expect(() => tryConsume(fullBucket, 0)).toThrow(InvalidConfiguration);
+    expect(() => tryConsume(fullBucket, -2)).toThrow(InvalidConfiguration);
+    expect(() => tryConsume(fullBucket, Number.NaN)).toThrow(InvalidConfiguration);
+    expect(() => tryConsume(fullBucket, Number.POSITIVE_INFINITY)).toThrow(InvalidConfiguration);
+  });
+
+  it("rejects NaN and Infinity in validateConfig", () => {
+    expect(() => validateConfig({ capacity: Number.NaN, refillRate: 1 })).toThrow(InvalidConfiguration);
+    expect(() => validateConfig({ capacity: Number.POSITIVE_INFINITY, refillRate: 1 })).toThrow(InvalidConfiguration);
+    expect(() => validateConfig({ capacity: 10, refillRate: Number.NaN })).toThrow(InvalidConfiguration);
+    expect(() => validateConfig({ capacity: 10, refillRate: 1, initialTokens: Number.NaN })).toThrow(InvalidConfiguration);
+  });
+
+  it("prevents BucketKey.compose collisions with colons in userId", () => {
+    const k1 = BucketKey.compose("alice:login", "demo");
+    const k2 = BucketKey.compose("alice", "login:demo");
+    expect(k1).not.toBe(k2);
   });
 });
