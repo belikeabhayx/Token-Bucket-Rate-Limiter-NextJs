@@ -7,8 +7,6 @@ type SSEListener = (event: SSEEvent) => void;
 
 declare global {
   var __rateLimitStorage: MemoryStorage | undefined;
-  var __rateLimitService: RateLimitService | undefined;
-  var __rateLimitClosedService: RateLimitService | undefined;
   var __rateLimitListeners: Set<SSEListener> | undefined;
   var __rateLimitLogStore: RateLimitLogEntry[] | undefined;
 }
@@ -66,25 +64,13 @@ function getStorage(): MemoryStorage {
 }
 
 export function getService(strategy: FailStrategy = "open"): RateLimitService {
-  if (strategy === "closed") {
-    if (!globalThis.__rateLimitClosedService) {
-      globalThis.__rateLimitClosedService = new RateLimitService({
-        storage: getStorage(),
-        onStorageError: "closed",
-        onLog: pushLog,
-      });
-    }
-    return globalThis.__rateLimitClosedService;
-  }
-
-  if (!globalThis.__rateLimitService) {
-    globalThis.__rateLimitService = new RateLimitService({
-      storage: getStorage(),
-      onStorageError: "open",
-      onLog: pushLog,
-    });
-  }
-  return globalThis.__rateLimitService;
+  // RateLimitService is a lightweight stateless wrapper around the global storage.
+  // Creating it with the current module's pushLog prevents stale HMR closures.
+  return new RateLimitService({
+    storage: getStorage(),
+    onStorageError: strategy,
+    onLog: pushLog,
+  });
 }
 
 export function clearStorage(): void {

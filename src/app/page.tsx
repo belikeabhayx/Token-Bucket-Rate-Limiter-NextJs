@@ -110,6 +110,8 @@ export default function Dashboard() {
   });
 
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipSseRef = useRef<number>(0);
+  const skipResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scenario = SCENARIOS.find((s) => s.id === endpoint) ?? SCENARIOS[0];
   const currentUser = USERS.find((u) => u.id === user) ?? USERS[0];
 
@@ -143,7 +145,29 @@ export default function Dashboard() {
     }, 760);
   }, []);
 
-  // ── SSE Connection ─────────────────────────────────────────────────────────
+  const recordOutcome = useCallback(
+    (rec: RequestRecord) => {
+      setLog((prev) => [rec, ...prev].slice(0, 60));
+      setLastRecord(rec);
+      setStats((prev) => ({
+        allowed: prev.allowed + (rec.allowed ? 1 : 0),
+        rejected: prev.rejected + (rec.allowed ? 0 : 1),
+        count: prev.count + 1,
+      }));
+      setMissions((prev) => ({
+        ...prev,
+        sentFirst: true,
+        hitLimit: prev.hitLimit || !rec.allowed,
+      }));
+      spawnPacket(rec.allowed);
+      setGateFlash(rec.allowed ? "allowed" : "rejected");
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = setTimeout(() => setGateFlash(null), 420);
+    },
+    [spawnPacket],
+  );
+
+  // ── SSE Connection (for external/other-tab traffic) ───────────────────────
   useEffect(() => {
     const es = new EventSource("/api/sse");
     es.onopen = () => setConnected(true);
@@ -153,6 +177,11 @@ export default function Dashboard() {
       if (event.type === "request-log") {
         const entry = event.payload as RateLimitLogEntry;
         if (entry.endpoint !== endpoint || String(entry.userId) !== user) return;
+        // Skip SSE echoes for requests already recorded directly from fetch()
+        if (skipSseRef.current > 0) {
+          skipSseRef.current -= 1;
+          return;
+        }
         const allowed = entry.decision === "allowed";
         const rec: RequestRecord = {
           id: `${entry.timestamp}-${Math.random()}`,
@@ -164,31 +193,15 @@ export default function Dashboard() {
           latencyMs: entry.latencyMs,
           ...(entry.retryAfterMs !== undefined ? { retryAfterMs: entry.retryAfterMs } : {}),
         };
-
-        setLog((prev) => [rec, ...prev].slice(0, 60));
-        setLastRecord(rec);
-        setStats((prev) => ({
-          allowed: prev.allowed + (allowed ? 1 : 0),
-          rejected: prev.rejected + (allowed ? 0 : 1),
-          count: prev.count + 1,
-        }));
-        setMissions((prev) => ({
-          ...prev,
-          sentFirst: true,
-          hitLimit: prev.hitLimit || !allowed,
-        }));
-
-        spawnPacket(allowed);
-        setGateFlash(allowed ? "allowed" : "rejected");
-        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-        flashTimerRef.current = setTimeout(() => setGateFlash(null), 420);
+        recordOutcome(rec);
       }
     };
     return () => {
       es.close();
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      if (skipResetTimerRef.current) clearTimeout(skipResetTimerRef.current);
     };
-  }, [user, endpoint, spawnPacket]);
+  }, [user, endpoint, recordOutcome]);
 
   // ── Bucket polling (server truth sync every 500ms) ─────────────────────────
   const pollStatus = useCallback(async () => {
@@ -228,22 +241,62 @@ export default function Dashboard() {
     };
   }, [user, endpoint]);
 
-  // ── Request sender ─────────────────────────────────────────────────────────
+  // ── Request sender (records directly from HTTP responses for instant UI) ───
   const sendRequests = useCallback(
     async (count: number, actionId?: string) => {
       if (actionId) setBusyAction(actionId);
+      skipSseRef.current += count;
+      if (skipResetTimerRef.current) clearTimeout(skipResetTimerRef.current);
+      skipResetTimerRef.current = setTimeout(() => {
+        skipSseRef.current = 0;
+      }, 2500);
+
       try {
         const url = `/api/${endpoint}?user=${user}`;
-        const reqs = Array.from({ length: count }, () =>
-          fetch(url, { method: scenario.method }).catch(() => null),
-        );
+        const reqs = Array.from({ length: count }, async () => {
+          const started = performance.now();
+          try {
+            const res = await fetch(url, { method: scenario.method });
+            const latencyMs = performance.now() - started;
+            const body = (await res.json().catch(() => ({}))) as {
+              tokensRemaining?: number;
+              retryAfterMs?: number;
+            };
+            const headerRemaining = Number(res.headers.get("X-RateLimit-Remaining"));
+            const tokensRemaining =
+              typeof body.tokensRemaining === "number"
+                ? body.tokensRemaining
+                : Number.isFinite(headerRemaining)
+                  ? headerRemaining
+                  : 0;
+            const retryAfterMs =
+              typeof body.retryAfterMs === "number"
+                ? body.retryAfterMs
+                : res.headers.get("Retry-After")
+                  ? Number(res.headers.get("Retry-After")) * 1000
+                  : undefined;
+
+            recordOutcome({
+              id: `${Date.now()}-${Math.random()}`,
+              timestamp: Date.now(),
+              userId: user,
+              endpoint,
+              allowed: res.ok,
+              tokensRemaining,
+              latencyMs,
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+            });
+          } catch {
+            /* ignore network errors */
+          }
+        });
         await Promise.all(reqs);
         await pollStatus();
       } finally {
         if (actionId) setBusyAction(null);
       }
     },
-    [user, endpoint, scenario.method, pollStatus],
+    [user, endpoint, scenario.method, pollStatus, recordOutcome],
   );
 
   useEffect(() => {
